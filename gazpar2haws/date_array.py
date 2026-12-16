@@ -1,29 +1,35 @@
 from __future__ import annotations
 
 import datetime as dt
+import operator
+from collections.abc import Callable
 from datetime import timedelta
+from itertools import accumulate
 from typing import overload
 
-import numpy as np
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, model_validator
 
 
 class DateArray(BaseModel):
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    """One float value per day between start_date and end_date (both included).
+
+    It is backed by a plain Python list: numpy is deliberately not used, as its recent wheels are built for x86-64-v2
+    CPUs and crash on older ones. The arrays hold a few thousand values at most, so there is no need for it.
+    """
 
     name: str | None = None
     start_date: dt.date
     end_date: dt.date
-    array: np.ndarray | None = None
+    array: list[float] | None = None
     initial_value: float | None = None
 
     @model_validator(mode="after")
     def set_array(self):
         if self.array is None:
             if self.initial_value is not None:
-                self.array = np.full((self.end_date - self.start_date).days + 1, self.initial_value)
+                self.array = [float(self.initial_value)] * ((self.end_date - self.start_date).days + 1)
             else:
-                self.array = np.zeros((self.end_date - self.start_date).days + 1)
+                self.array = [0.0] * ((self.end_date - self.start_date).days + 1)
         return self
 
     # ----------------------------------
@@ -41,7 +47,7 @@ class DateArray(BaseModel):
             raise ValueError("Array is not initialized")
 
         result = DateArray(name=f"cumsum_{self.name}", start_date=self.start_date, end_date=self.end_date)
-        result.array = np.cumsum(self.array)
+        result.array = list(accumulate(self.array))
         return result
 
     # ----------------------------------
@@ -113,8 +119,15 @@ class DateArray(BaseModel):
                     f"Date slice [{start_date}:{end_date}] is out of range [{self.start_date}:{self.end_date}]"
                 )
             if isinstance(value, float):
-                self.array[start_index:end_index] = value
+                self.array[start_index:end_index] = [value] * (end_index - start_index)
             elif isinstance(value, DateArray):
+                if value.array is None:
+                    raise ValueError("Array is not initialized")
+                if len(value.array) != end_index - start_index:
+                    raise ValueError(
+                        f"Cannot assign {len(value.array)} values to the date slice [{start_date}:{end_date}] "
+                        f"of {end_index - start_index} values"
+                    )
                 self.array[start_index:end_index] = value.array
             else:
                 raise TypeError("Value must be a float or a DateArray")
@@ -144,6 +157,26 @@ class DateArray(BaseModel):
         raise StopIteration
 
     # ----------------------------------
+    def _combine(self, other: DateArray | float, op: Callable[[float, float], float]) -> DateArray:
+
+        if self.array is None:
+            raise ValueError("Array is not initialized")
+
+        result = DateArray(name=self.name, start_date=self.start_date, end_date=self.end_date)
+        if isinstance(other, (int, float)):
+            result.array = [op(value, other) for value in self.array]
+            return result
+        if isinstance(other, DateArray):
+            if other.array is None:
+                raise ValueError("Array is not initialized")
+            if not self.is_aligned_with(other):
+                raise ValueError(f"Date arrays {self} and {other} are not aligned")
+            result.array = [op(left, right) for left, right in zip(self.array, other.array, strict=True)]
+            return result
+
+        raise TypeError("Other must be a date array or a number")
+
+    # ----------------------------------
     @overload
     def __add__(self, other: DateArray) -> DateArray: ...
 
@@ -151,24 +184,7 @@ class DateArray(BaseModel):
     def __add__(self, other: float) -> DateArray: ...
 
     def __add__(self, other) -> DateArray:
-
-        if self.array is None:
-            raise ValueError("Array is not initialized")
-
-        if isinstance(other, (int, float)):
-            result = DateArray(name=self.name, start_date=self.start_date, end_date=self.end_date)
-            result.array = self.array + other
-            return result
-        if isinstance(other, DateArray):
-            if other.array is None:
-                raise ValueError("Array is not initialized")
-            if not self.is_aligned_with(other):
-                raise ValueError(f"Date arrays {self} and {other} are not aligned")
-            result = DateArray(name=self.name, start_date=self.start_date, end_date=self.end_date)
-            result.array = self.array + other.array
-            return result
-
-        raise TypeError("Other must be a date array or a number")
+        return self._combine(other, operator.add)
 
     # ----------------------------------
     @overload
@@ -178,24 +194,7 @@ class DateArray(BaseModel):
     def __sub__(self, other: float) -> DateArray: ...
 
     def __sub__(self, other) -> DateArray:
-
-        if self.array is None:
-            raise ValueError("Array is not initialized")
-
-        if isinstance(other, (int, float)):
-            result = DateArray(name=self.name, start_date=self.start_date, end_date=self.end_date)
-            result.array = self.array - other
-            return result
-        if isinstance(other, DateArray):
-            if other.array is None:
-                raise ValueError("Array is not initialized")
-            if not self.is_aligned_with(other):
-                raise ValueError(f"Date arrays {self} and {other} are not aligned")
-            result = DateArray(name=self.name, start_date=self.start_date, end_date=self.end_date)
-            result.array = self.array - other.array
-            return result
-
-        raise TypeError("Other must be a date array or a number")
+        return self._combine(other, operator.sub)
 
     # ----------------------------------
     @overload
@@ -205,24 +204,7 @@ class DateArray(BaseModel):
     def __mul__(self, other: float) -> DateArray: ...
 
     def __mul__(self, other) -> DateArray:
-
-        if self.array is None:
-            raise ValueError("Array is not initialized")
-
-        if isinstance(other, (int, float)):
-            result = DateArray(name=self.name, start_date=self.start_date, end_date=self.end_date)
-            result.array = self.array * other
-            return result
-        if isinstance(other, DateArray):
-            if other.array is None:
-                raise ValueError("Array is not initialized")
-            if not self.is_aligned_with(other):
-                raise ValueError(f"Date arrays {self} and {other} are not aligned")
-            result = DateArray(name=self.name, start_date=self.start_date, end_date=self.end_date)
-            result.array = self.array * other.array
-            return result
-
-        raise TypeError("Other must be a date array or a number")
+        return self._combine(other, operator.mul)
 
     # ----------------------------------
     @overload
@@ -232,24 +214,7 @@ class DateArray(BaseModel):
     def __truediv__(self, other: float) -> DateArray: ...
 
     def __truediv__(self, other) -> DateArray:
-
-        if self.array is None:
-            raise ValueError("Array is not initialized")
-
-        if isinstance(other, (int, float)):
-            result = DateArray(name=self.name, start_date=self.start_date, end_date=self.end_date)
-            result.array = self.array / other
-            return result
-        if isinstance(other, DateArray):
-            if other.array is None:
-                raise ValueError("Array is not initialized")
-            if not self.is_aligned_with(other):
-                raise ValueError(f"Date arrays {self} and {other} are not aligned")
-            result = DateArray(name=self.name, start_date=self.start_date, end_date=self.end_date)
-            result.array = self.array / other.array
-            return result
-
-        raise TypeError("Other must be a date array or a number")
+        return self._combine(other, operator.truediv)
 
     # ----------------------------------
     def __str__(self) -> str:

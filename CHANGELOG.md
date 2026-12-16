@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The Docker image crashed at startup with `NumPy was built with baseline optimizations: (X86_V2) but your machine doesn't support: (X86_V2)` on CPUs older than x86-64-v2. `numpy` was only used to hold per-day values in `DateArray`, which now uses plain Python lists, so `numpy` is no longer a dependency. Results are unchanged.
+
 ## [0.6.1] - 2026-11-04
 
 ### Fixed
